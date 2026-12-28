@@ -18,6 +18,10 @@ CLIENT_BASE_URL = "https://booking.neba.space"
 EMAIL_FROM = "NEBA <noreply@neba.space>"
 # Через сколько минут после конца сеанса просить клиента оценить специалиста.
 REVIEW_DELAY_MINUTES = "10"
+# База портала Base40. Ключ ниже публичный (anon, он же в браузере портала):
+# без секрета PORTAL_KEY с ним к данным массажа не попасть.
+PORTAL_URL = "https://api.base40.fit"
+PORTAL_ANON_KEY = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJzdXBhYmFzZSIsImlhdCI6MTc5MTMyNTYyMCwiZXhwIjo0OTQ2OTk5MjIwLCJyb2xlIjoiYW5vbiJ9.2PvuHM74HrApaN5Q53zpNrTJGXLBIMlX6pfFhZqAcUs"
 
 # Cron: напоминания клиентам «за час» + просьбы оценить специалиста «через 10 минут
 # после сеанса». Каждые 10 минут проверяем подходящие записи.
@@ -26,6 +30,9 @@ crons = ["*/10 * * * *"]
 
 # Секреты (задать через wrangler secret put, не сюда):
 #   DATA_TOKEN     — GitHub-токен с доступом contents:read/write к DATA_REPO
+#   PORTAL_KEY     — ключ из портала Base40 («Массаж» → «Настройки» → «Подключение»).
+#                    Задан — данные живут только в базе портала;
+#                    не задан — как раньше, только data.json. См. SETUP.md.
 #   SESSION_SECRET — длинная случайная строка для подписи сессий
 #   UNISENDER_GO_API_KEY — ключ Unisender Go. Если задан, письма идут через него.
 #   RESEND_API_KEY — ключ Resend (re_...), запасной путь, пока нет ключа Unisender Go.

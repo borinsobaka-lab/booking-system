@@ -215,8 +215,21 @@ export async function fetchAdminData(): Promise<DB> {
   return r.data as DB
 }
 
-export async function saveAdminData(data: DB): Promise<void> {
-  await api('/api/data', { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ data }) })
+/** Что сохраняет админка: записи, абонементы и приглашения — свои запросы. */
+const SAVED = ['brand', 'settings', 'services', 'specialists', 'schedules', 'reviews', 'users'] as const
+
+/** base — данные, от которых правили: сервер применит только разницу и не
+ *  затрёт то, что тем временем изменили в портале. Нетронутое не шлём. */
+export async function saveAdminData(data: DB, base: DB): Promise<void> {
+  const next: Record<string, unknown> = {}
+  const was: Record<string, unknown> = {}
+  for (const k of SAVED) {
+    if (JSON.stringify(data[k]) === JSON.stringify(base[k])) continue
+    next[k] = data[k]
+    was[k] = base[k]
+  }
+  if (Object.keys(next).length === 0) return
+  await api('/api/data', { method: 'PUT', headers: authHeaders(), body: JSON.stringify({ data: next, base: was }) })
 }
 
 /** Публичные данные → форма DB для локальных расчётов доступности на витрине. */
