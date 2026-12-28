@@ -26,7 +26,6 @@ export class GitHubStore {
     return `${API}/repos/${this.repo}/contents/${encodeURIComponent(this.path)}`
   }
 
-  /** Прочитать data.json. Если файла нет — вернуть пустые данные и sha=null. */
   /** fetch с повтором при временных ошибках GitHub (502/503/504). */
   async fetchRetry(url, opts, attempts = 4) {
     let res
@@ -39,26 +38,45 @@ export class GitHubStore {
     return res
   }
 
-  async get() {
+  /** Содержимое data.json как есть; файла нет — null. */
+  async read() {
     const res = await this.fetchRetry(`${this.url()}?ref=${encodeURIComponent(this.branch)}`, { headers: this.headers() })
-    if (res.status === 404) return { data: emptyData(), sha: null }
+    if (res.status === 404) return { raw: null, sha: null }
     if (!res.ok) throw new Error(`GitHub get ${res.status}: ${await res.text()}`)
     const json = await res.json()
-    const raw = base64ToUtf8(json.content)
-    let data
-    try {
-      data = JSON.parse(raw)
-    } catch {
-      data = emptyData()
+    let raw
+    if (json.content) raw = base64ToUtf8(json.content)
+    else {
+      // Файл больше 1 МБ GitHub отдаёт без содержимого — берём его отдельно.
+      const blob = await this.fetchRetry(`${API}/repos/${this.repo}/git/blobs/${json.sha}`, {
+        headers: { ...this.headers(), Accept: 'application/vnd.github.raw+json' },
+      })
+      if (!blob.ok) throw new Error(`GitHub blob ${blob.status}`)
+      raw = await blob.text()
     }
-    return { data: { ...emptyData(), ...data }, sha: json.sha }
+    // Не прочиталось — ошибка, а не пустые данные: следующая запись стёрла бы всё.
+    return { raw: raw.trim() ? JSON.parse(raw) : null, sha: json.sha }
+  }
+
+  /** Прочитать data.json. Если файла нет — вернуть пустые данные и sha=null. */
+  async get() {
+    const { raw, sha } = await this.read()
+    // Данные перенесены в портал: без PORTAL_KEY работать не с чем, а запись
+    // в пустой файл потерялась бы.
+    if (raw && raw.movedTo) throw new Error('data.json перенесён в базу портала: нужен секрет PORTAL_KEY')
+    return { data: { ...emptyData(), ...raw }, sha }
   }
 
   /** Записать data.json. Бросает конфликт (409), если sha устарел. */
   async put(data, sha, message) {
+    return this.putContent(utf8ToBase64(JSON.stringify(data, null, 2)), sha, message)
+  }
+
+  /** То же, когда содержимое уже в base64 (пометка после переноса в портал). */
+  async putContent(content, sha, message) {
     const body = {
       message: message || 'update data',
-      content: utf8ToBase64(JSON.stringify(data, null, 2)),
+      content,
       branch: this.branch,
     }
     if (sha) body.sha = sha

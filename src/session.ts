@@ -2,7 +2,7 @@
 // зависимости от контекста (витрина клиента vs админка).
 
 import { isRemote } from './config'
-import { hydrate, setPersister } from './db'
+import { getState, hydrate, setPersister } from './db'
 import * as remote from './remote'
 import { canEditSchedule } from './roles'
 import type { DB } from './types'
@@ -24,6 +24,7 @@ export async function enterAdmin(): Promise<void> {
   if (!isRemote()) return
   const data = await remote.fetchAdminData()
   hydrate(data)
+  let base = structuredClone(getState())
   const role = remote.getSession()?.user.role
   if (!role || !canEditSchedule(role)) {
     setPersister(null)
@@ -33,7 +34,7 @@ export async function enterAdmin(): Promise<void> {
     clearTimeout(saveTimer)
     const snapshot = structuredClone(db)
     saveTimer = setTimeout(() => {
-      void remote.saveAdminData(snapshot).catch((e) => console.error('Не удалось сохранить:', e))
+      void remote.saveAdminData(snapshot, base).then(() => (base = snapshot)).catch((e) => console.error('Не удалось сохранить:', e))
     }, 700)
   })
 }

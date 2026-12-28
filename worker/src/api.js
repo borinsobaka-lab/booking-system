@@ -25,6 +25,8 @@ import {
   uid,
 } from './logic.js'
 import { notifyBookingCreated, notifyBookingCancelled, sendPasswordReset, sendClientInvite, mailEnabled } from './email.js'
+import { mergeIncoming } from './merge.js'
+import { flushPortalEvents } from './portal-events.js'
 
 function corsHeaders(env, request) {
   const origin = env.CORS_ORIGIN || request.headers.get('Origin') || '*'
@@ -109,6 +111,12 @@ export async function handle(request, env, deps) {
       return json(toPublic(data), 200, env, request)
     }
 
+    // --- Портал просит разослать письма о своих записях. Без ключа: вызов лишь
+    // разбирает очередь, которая и так лежит в базе. ---
+    if (path === '/api/portal/flush' && method === 'POST') {
+      return json({ ok: true, ...(await flushPortalEvents(env, store)) }, 200, env, request)
+    }
+
     // --- Клиент создаёт бронь ---
     if (path === '/api/bookings' && method === 'POST') {
       const b = await request.json().catch(() => null)
@@ -123,6 +131,8 @@ export async function handle(request, env, deps) {
       let failReason = null
       let savedData = null
       await store.update((data) => {
+        // Повтор после конфликта: прошлая попытка не записалась.
+        created = null
         const svc = data.services.find((s) => s.id === serviceId)
         if (!svc) {
           failReason = 'Услуга не найдена'
@@ -187,6 +197,8 @@ export async function handle(request, env, deps) {
       let failReason = null
       let savedData = null
       await store.update((data) => {
+        // Повтор после конфликта: прошлая попытка не записалась.
+        created = null
         const svc = data.services.find((s) => s.id === serviceId)
         if (!svc) {
           failReason = 'Услуга не найдена'
@@ -236,6 +248,7 @@ export async function handle(request, env, deps) {
       let removed = null
       let savedData = null
       await store.update((data) => {
+        removed = null
         const bk = (data.bookings || []).find((x) => x.id === b.id)
         if (!bk || bk.status === 'cancelled') return null
         bk.status = 'cancelled'
@@ -449,6 +462,7 @@ export async function handle(request, env, deps) {
       let removed = null
       let savedData = null
       await store.update((data) => {
+        removed = null
         const bk = (data.bookings || []).find((x) => x.id === id)
         if (!bk || bk.status === 'cancelled') return null
         bk.status = 'cancelled'
@@ -623,7 +637,8 @@ export async function handle(request, env, deps) {
       const scoped =
         !mayManageBookings(session) && me && me.specialistId ? scopeForSpecialist(data, me.specialistId) : data
       // Учётки — без секретов.
-      return json({ data: { ...scoped, users: stripUserSecrets(scoped.users) } }, 200, env, request)
+      const { notifyEmails: _notifyEmails, ...rest } = scoped
+      return json({ data: { ...rest, users: stripUserSecrets(scoped.users) } }, 200, env, request)
     }
 
     // --- Сохранение данных из админки. Владелец меняет всё; администратор —
@@ -635,11 +650,14 @@ export async function handle(request, env, deps) {
       const isAdmin = session.role === 'admin'
       if (!isOwner && !isAdmin) return json({ error: 'Недостаточно прав' }, 403, env, request)
       const body = await request.json().catch(() => null)
-      const incoming = body && body.data
-      if (!incoming) return json({ error: 'bad json' }, 400, env, request)
+      const sent = body && body.data
+      const base = body && body.base
+      if (!sent) return json({ error: 'bad json' }, 400, env, request)
 
       await store.update((current) => {
         const next = { ...current }
+        // base прислали — применяем только то, что изменили в этой вкладке.
+        const incoming = base ? mergeIncoming(base, sent, current) : sent
         // Всё, кроме расписания, правит только владелец.
         next.brand = isOwner ? incoming.brand ?? current.brand : current.brand
         next.settings = isOwner ? incoming.settings ?? current.settings : current.settings

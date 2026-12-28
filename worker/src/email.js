@@ -166,10 +166,14 @@ function masterEmail(data, specialistId) {
 // мастера этой записи (ему уходит своё письмо) и мастеров ДРУГИХ специалистов —
 // чужие клиенты и их контакты массажиста не касаются.
 function staffEmails(data, specialistId, excludeUserId) {
-  return (data.users || [])
+  const own = (data.users || [])
     .filter((u) => u.email && u.id !== excludeUserId)
     .filter((u) => !u.specialistId || u.specialistId === specialistId)
     .map((u) => u.email)
+  // Адреса из настроек портала; у мастера записи — своё письмо, второго не шлём.
+  const master = (masterEmail(data, specialistId) || '').toLowerCase()
+  const seen = new Set(own.map((e) => e.toLowerCase()))
+  return own.concat((data.notifyEmails || []).filter((e) => e.toLowerCase() !== master && !seen.has(e.toLowerCase())))
 }
 
 function bookingContext(data, booking) {
@@ -185,7 +189,8 @@ function bookingContext(data, booking) {
     master: sp ? specName(sp) : '',
     date: fmtDate(booking.date),
     time: `${booking.start}–${booking.end}`,
-    price: svc ? svc.price : null,
+    price: svc && !booking.gift ? svc.price : null,
+    gift: !!booking.gift,
     clientName: booking.clientName || '',
     clientPhone: booking.clientPhone || '',
   }
@@ -217,6 +222,7 @@ function infoTable(ctx) {
     ['When', `${esc(ctx.date)}, ${esc(ctx.time)}`],
   ]
   if (ctx.price != null) rows.push(['Price', `${ctx.price} ₾`])
+  if (ctx.gift) rows.push(['Price', 'Gift massage — included in your membership'])
   return `<table role="presentation" style="font-size:14px;line-height:1.6;border-collapse:collapse">${rows
     .map((r) => `<tr><td style="padding:3px 14px 3px 0;color:#777">${r[0]}</td><td style="padding:3px 0"><b>${r[1]}</b></td></tr>`)
     .join('')}</table>`
@@ -386,6 +392,48 @@ export async function notifyBookingCancelled(env, data, booking) {
   if (master) {
     const html = layout(ctx, { title: 'Booking cancelled', intro: staffIntro, showContacts: false, danger: true })
     jobs.push(sendEmail(env, { to: master, subject: `Booking cancelled — ${ctx.brand}`, html }))
+  }
+  await Promise.all(jobs)
+}
+
+/** Перенос записи из портала: клиенту, сотрудникам и мастерам — прежнему и новому.
+ *  was — { oldSpecialistId, oldDate, oldStart }. */
+export async function notifyBookingMoved(env, data, booking, was) {
+  if (!mailEnabled(env)) return
+  const ctx = bookingContext(data, booking)
+  const before = `${esc(fmtDate(was.oldDate))}, ${esc(was.oldStart)}`
+  const who = `${ctx.clientName ? ` (client ${esc(ctx.clientName)})` : ''}`
+  const jobs = []
+  if (booking.clientEmail) {
+    const html = layout(ctx, {
+      title: 'Booking rescheduled',
+      intro: `Hello${ctx.clientName ? ', ' + esc(ctx.clientName) : ''}! Your booking has been changed. It was: ${before}. The new details are below.`,
+      cancelUrl: await cancelUrl(env, booking),
+      showContacts: true,
+    })
+    jobs.push(sendEmail(env, { to: booking.clientEmail, subject: `Booking rescheduled — ${ctx.brand}`, html }))
+  }
+  const html = layout(ctx, {
+    title: 'Booking rescheduled',
+    intro: `A booking was changed${who}. It was: ${before}.${ctx.clientPhone ? ` Phone: ${esc(ctx.clientPhone)}.` : ''}`,
+    showContacts: false,
+  })
+  const mUser = masterUser(data, booking.specialistId)
+  const master = masterEmail(data, booking.specialistId)
+  const to = [...staffEmails(data, booking.specialistId, mUser ? mUser.id : null)]
+  if (to.length) jobs.push(sendEmail(env, { to, subject: `Booking rescheduled — ${ctx.brand}`, html }))
+  if (master) jobs.push(sendEmail(env, { to: master, subject: `Booking rescheduled — ${ctx.brand}`, html }))
+  if (was.oldSpecialistId && was.oldSpecialistId !== booking.specialistId) {
+    const old = masterEmail(data, was.oldSpecialistId)
+    if (old && old !== master) {
+      const gone = layout(ctx, {
+        title: 'Booking moved to another specialist',
+        intro: `Your booking on ${before}${who} was moved to another specialist.`,
+        showContacts: false,
+        danger: true,
+      })
+      jobs.push(sendEmail(env, { to: old, subject: `Booking moved — ${ctx.brand}`, html: gone }))
+    }
   }
   await Promise.all(jobs)
 }
